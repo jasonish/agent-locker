@@ -40,6 +40,7 @@ bwrap-agent.sh opencode [command] [args...]
 If no command is specified after `opencode`, it will run the `opencode` command.
 
 In `opencode` mode, the following directories are also writable:
+- `~/.opencode`
 - `~/.local/share/opencode`
 - `~/.cache/opencode`
 
@@ -54,6 +55,18 @@ bwrap-agent.sh claude [args...]
 Automatically runs `claude --dangerously-skip-permissions` with the provided arguments.
 
 In `claude` mode, the entire home directory (`~`) is writable. This is necessary because Claude writes configuration files like `~/.claude.json` directly in the home directory, and Landlock only supports directory-level sandboxing (not per-file rules).
+
+### Codex Mode
+Runs Codex CLI with `dangerously-bypass-approvals-and-sandbox` enabled:
+
+```bash
+landlock-agent codex [args...]
+bwrap-agent.sh codex [args...]
+```
+
+Automatically runs `codex --dangerously-bypass-approvals-and-sandbox` with the provided arguments.
+
+In `codex` mode, `~/.codex` is writable for Codex configuration, history, sessions, and logs.
 
 ## Examples
 
@@ -76,9 +89,16 @@ landlock-agent claude
 # Run Claude with specific options
 landlock-agent claude --model sonnet
 
+# Run Codex CLI with approvals and sandbox bypassed
+landlock-agent codex
+
+# Run Codex with specific options
+landlock-agent codex --model o3
+
 # Use bubblewrap version
 bwrap-agent.sh opencode
 bwrap-agent.sh claude
+bwrap-agent.sh codex
 ```
 
 ## Permissions
@@ -90,11 +110,15 @@ Both tools provide:
 - ✗ Write access blocked everywhere else
 
 In `opencode` mode, additionally:
+- ✓ Write access to `~/.opencode`
 - ✓ Write access to `~/.local/share/opencode`
 - ✓ Write access to `~/.cache/opencode`
 
 In `claude` mode, additionally:
 - ✓ Write access to home directory (`~`)
+
+In `codex` mode, additionally:
+- ✓ Write access to `~/.codex`
 
 ## Choosing Between Tools
 

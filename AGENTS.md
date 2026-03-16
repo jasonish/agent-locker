@@ -12,6 +12,7 @@ This repository contains filesystem sandboxing tools that restrict write access 
 Both tools support special modes:
 - `opencode` mode grants additional write permissions to `~/.opencode`, `~/.local/share/opencode`, and `~/.cache/opencode`
 - `claude` mode grants write access to the home directory for Claude Code CLI
+- `codex` mode grants write access to `~/.codex` for Codex CLI
 
 Both tools also support the `-C <directory>` option to specify a context directory that gets write access (instead of the current working directory). The command still runs in the current directory, but writes are restricted to the context directory. This is useful for working in subdirectories while granting write access to parent directories:
 - `landlock-agent -C .. claude` - Run Claude in current directory with write access to parent
@@ -59,10 +60,16 @@ After modifying the tools:
 ./landlock-agent sh -c 'touch ~/test.txt'  # Should fail (no home write in regular mode)
 ./landlock-agent -C .. claude          # Launch claude with write access to parent
 
+# Test codex mode
+./landlock-agent codex                 # Should launch 'codex' command
+./landlock-agent codex --help          # Should run codex with sandbox/approval bypass flag
+./landlock-agent -C .. codex           # Launch codex with write access to parent project
+
 # Test bwrap version
 ./bwrap-agent.sh touch test.txt        # Should work
 ./bwrap-agent.sh opencode              # Should launch 'opencode'
 ./bwrap-agent.sh claude                # Should launch 'claude'
+./bwrap-agent.sh codex                 # Should launch 'codex'
 ./bwrap-agent.sh -C .. opencode        # Launch opencode with write access to parent
 ```
 
@@ -77,6 +84,7 @@ The Landlock implementation uses kernel syscalls to enforce filesystem restricti
 - Special modes:
   - `opencode`: Adds write permissions to `~/.opencode`, `~/.local/share/opencode`, and `~/.cache/opencode`. If no command follows, executes "opencode" binary
   - `claude`: Grants write access to home directory (`~`) and executes `claude --dangerously-skip-permissions`
+  - `codex`: Grants write access to `~/.codex` and executes `codex --dangerously-bypass-approvals-and-sandbox`
 - Path expansion using `wordexp()` for tilde expansion
 - **Note**: Landlock only supports directory-level rules, not per-file rules
 
@@ -90,6 +98,7 @@ The bubblewrap implementation uses namespace isolation:
 - Special modes:
   - `opencode`: Adds bind mounts for OpenCode directories
   - `claude`: Adds bind mount for home directory and executes `claude --dangerously-skip-permissions`
+  - `codex`: Adds a bind mount for `~/.codex` and executes `codex --dangerously-bypass-approvals-and-sandbox`
 - Relies on external `bwrap` command (must be installed via package manager)
 
 ## Key Design Decisions
@@ -100,6 +109,7 @@ The bubblewrap implementation uses namespace isolation:
 4. **Editor integrations**: 
    - `opencode` mode for OpenCode editor with specific data/cache write paths
    - `claude` mode for Claude Code CLI with home directory write access
+   - `codex` mode for Codex CLI with `~/.codex` write access
 5. **Performance**: Landlock is ~5x faster than bubblewrap (3ms vs 14.5ms overhead)
 
 ## Common Modifications

@@ -8,6 +8,7 @@ print_help() {
     echo "Usage: $0 [-C <directory>] <command> [args...]"
     echo "       $0 [-C <directory>] opencode [command] [args...]"
     echo "       $0 [-C <directory>] claude [args...]"
+    echo "       $0 [-C <directory>] codex [args...]"
     echo "Runs command with write access restricted to current directory"
     echo
     echo "Options:"
@@ -21,6 +22,9 @@ print_help() {
     echo "             If no command specified, runs 'opencode'"
     echo "  claude   - Runs 'claude --dangerously-skip-permissions' with remaining args"
     echo "             Also allows writes to home directory (~)"
+    echo "  codex    - Runs 'codex --dangerously-bypass-approvals-and-sandbox'"
+    echo "             with remaining args"
+    echo "             Also allows writes to ~/.codex"
 }
 
 if [ $# -eq 0 ]; then
@@ -77,6 +81,7 @@ fi
 # Check for special mode
 IS_OPENCODE=0
 IS_CLAUDE=0
+IS_CODEX=0
 if [ "$1" = "opencode" ]; then
     IS_OPENCODE=1
     shift
@@ -89,6 +94,11 @@ elif [ "$1" = "claude" ]; then
     shift
     # Build command: claude --dangerously-skip-permissions [remaining args]
     set -- claude --dangerously-skip-permissions "$@"
+elif [ "$1" = "codex" ]; then
+    IS_CODEX=1
+    shift
+    # Build command: codex --dangerously-bypass-approvals-and-sandbox [remaining args]
+    set -- codex --dangerously-bypass-approvals-and-sandbox "$@"
 fi
 
 # Build bwrap command
@@ -130,6 +140,13 @@ fi
 # and potentially other files, so we grant access to the entire home directory
 if [ "$IS_CLAUDE" -eq 1 ]; then
     BWRAP_CMD+=(--bind "$HOME" "$HOME")
+fi
+
+# If codex mode, allow write access to ~/.codex
+if [ "$IS_CODEX" -eq 1 ]; then
+    CODEX_DIR="$HOME/.codex"
+    mkdir -p "$CODEX_DIR"
+    BWRAP_CMD+=(--bind "$CODEX_DIR" "$CODEX_DIR")
 fi
 
 BWRAP_CMD+=(

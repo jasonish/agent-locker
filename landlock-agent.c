@@ -103,6 +103,7 @@ static void print_help(const char *progname) {
     fprintf(stderr, "Usage: %s [-C <directory>] <cmd> [args...]\n", progname);
     fprintf(stderr, "       %s [-C <directory>] opencode [args...]\n", progname);
     fprintf(stderr, "       %s [-C <directory>] claude [args...]\n", progname);
+    fprintf(stderr, "       %s [-C <directory>] codex [args...]\n", progname);
     fprintf(stderr, "Runs command with write access restricted to current directory\n");
     fprintf(stderr, "\nOptions:\n");
     fprintf(stderr, "  -C <directory>  Use <directory> as context directory with write access\n");
@@ -114,6 +115,9 @@ static void print_help(const char *progname) {
     fprintf(stderr, "             and ~/.cache/opencode\n");
     fprintf(stderr, "  claude   - Runs 'claude --dangerously-skip-permissions' with remaining args\n");
     fprintf(stderr, "             Also allows writes to home directory (~)\n");
+    fprintf(stderr, "  codex    - Runs 'codex --dangerously-bypass-approvals-and-sandbox'\n");
+    fprintf(stderr, "             with remaining args\n");
+    fprintf(stderr, "             Also allows writes to ~/.codex\n");
 }
 
 int main(int argc, char **argv) {
@@ -164,6 +168,7 @@ int main(int argc, char **argv) {
     // Check for special mode
     int is_opencode = 0;
     int is_claude = 0;
+    int is_codex = 0;
     char *opencode_cmd[] = {"opencode", NULL};
     char **exec_argv = &argv[arg_idx];
 
@@ -208,6 +213,37 @@ int main(int argc, char **argv) {
         new_argv[argc - arg_idx + 1] = NULL;
         
         exec_argv = new_argv;
+    } else if (strcmp(argv[arg_idx], "codex") == 0) {
+        is_codex = 1;
+        // Build new argv: ["codex", "--dangerously-bypass-approvals-and-sandbox", ...remaining args]
+        char **new_argv = malloc((argc - arg_idx + 2) * sizeof(char*));
+        if (!new_argv) {
+            perror("malloc");
+            return 1;
+        }
+
+        new_argv[0] = "codex";
+        new_argv[1] = "--dangerously-bypass-approvals-and-sandbox";
+
+        // Copy remaining arguments (if any)
+        for (int i = arg_idx + 1; i < argc; i++) {
+            new_argv[i - arg_idx + 1] = argv[i];
+        }
+        new_argv[argc - arg_idx + 1] = NULL;
+
+        exec_argv = new_argv;
+    }
+
+    if (is_codex) {
+        char *codex_dir = expand_path("~/.codex");
+        if (codex_dir) {
+            if (mkdir(codex_dir, 0700) < 0 && errno != EEXIST) {
+                perror("mkdir ~/.codex");
+                free(codex_dir);
+                return 1;
+            }
+            free(codex_dir);
+        }
     }
 
     struct landlock_ruleset_attr attr = {.handled_access_fs = LL_FS_RW};
@@ -282,6 +318,15 @@ int main(int argc, char **argv) {
         if (home_dir) {
             add_path_rule(rfd, home_dir, LL_FS_RW);
             free(home_dir);
+        }
+    }
+
+    // Rule 10: If codex mode, add ~/.codex with write access
+    if (is_codex) {
+        char *codex_dir = expand_path("~/.codex");
+        if (codex_dir) {
+            add_path_rule(rfd, codex_dir, LL_FS_RW);
+            free(codex_dir);
         }
     }
 
