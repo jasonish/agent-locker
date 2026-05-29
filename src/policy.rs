@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use clap::builder::styling::{AnsiColor, Reset, Style};
 
 use crate::Result;
-use crate::cli::{Cli, Mode};
+use crate::cli::{Cli, GitAccess, Mode};
 use crate::config::Config;
 use crate::git;
 
@@ -31,9 +31,14 @@ impl Policy {
             None => cwd.clone(),
         };
 
+        let config = Config::load()?;
+        let git_access = resolve_git_access(cli.git_access, &config);
+
         let mut write_dirs = vec![context_dir.clone()];
         if let Some(real_git_dir) = git::detect_real_git_dir(&context_dir) {
-            write_dirs.push(real_git_dir);
+            if grant_git_dir(git_access, &real_git_dir) {
+                write_dirs.push(real_git_dir);
+            }
         }
 
         match cli.mode {
@@ -65,7 +70,6 @@ impl Policy {
         write_dirs.push(PathBuf::from("/dev/null"));
         write_dirs.push(PathBuf::from("/dev/tty"));
 
-        let config = Config::load()?;
         let command = build_command(cli.mode, &cli.command_and_args, config.preset_args(cli.mode));
 
         dedup_paths(&mut write_dirs);
@@ -176,6 +180,57 @@ fn build_command(mode: Mode, input: &[std::ffi::OsString], extra: &[String]) -> 
         program: std::ffi::OsString::from(program),
         args,
     }
+}
+
+/// Resolves the effective git-access policy. An explicit command-line choice
+/// (`--allow-parent-git` / `--no-allow-parent-git`) always wins; otherwise the
+/// `allow_parent_git` config default applies; with neither, we prompt.
+fn resolve_git_access(cli: GitAccess, config: &Config) -> GitAccess {
+    match cli {
+        GitAccess::Ask => match config.allow_parent_git() {
+            Some(true) => GitAccess::Allow,
+            Some(false) => GitAccess::Deny,
+            None => GitAccess::Ask,
+        },
+        explicit => explicit,
+    }
+}
+
+/// Decides whether to grant write access to a detected worktree's parent git
+/// directory. `Allow`/`Deny` are honored directly; `Ask` prompts on the
+/// terminal, defaulting to deny when there is nothing to prompt (no TTY, EOF,
+/// or an empty/negative answer).
+fn grant_git_dir(access: GitAccess, git_dir: &Path) -> bool {
+    match access {
+        GitAccess::Allow => true,
+        GitAccess::Deny => false,
+        GitAccess::Ask => prompt_git_dir(git_dir),
+    }
+}
+
+fn prompt_git_dir(git_dir: &Path) -> bool {
+    use std::io::{IsTerminal, stderr, stdin};
+
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let shown = display_path(git_dir, home.as_deref());
+
+    // Fall back to a read-only default when there is no terminal to drive the
+    // interactive prompt (e.g. run from a script or with stdin redirected).
+    if !stdin().is_terminal() || !stderr().is_terminal() {
+        eprintln!(
+            "agent-locker: git worktree detected; leaving its parent git \
+             directory ({shown}) read-only (no terminal to prompt). Pass \
+             --allow-parent-git to grant write access."
+        );
+        return false;
+    }
+
+    // On cancel (Esc/Ctrl-C) or any prompt error, default to deny.
+    inquire::Confirm::new("git worktree detected — grant write access to its parent git directory?")
+        .with_default(false)
+        .with_help_message(&shown)
+        .prompt()
+        .unwrap_or(false)
 }
 
 fn dedup_paths(paths: &mut Vec<PathBuf>) {

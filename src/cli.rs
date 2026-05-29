@@ -11,6 +11,23 @@ pub enum Mode {
     Codex,
 }
 
+/// Whether to grant write access to a git worktree's parent git directory.
+///
+/// A worktree's `.git` is a file pointing at the parent repository's shared
+/// `.git`, which lives outside the context directory. Writing there (to commit,
+/// create branches, etc.) requires an explicit grant because that directory is
+/// shared with every other worktree and the main checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitAccess {
+    /// `--allow-parent-git`: grant access without prompting.
+    Allow,
+    /// `--no-allow-parent-git`: deny access without prompting.
+    Deny,
+    /// Neither flag given: defer to the `allow_parent_git` config default,
+    /// and prompt when a worktree is detected if that is unset too.
+    Ask,
+}
+
 /// Color theme for help, usage, and error output.
 const STYLES: Styles = Styles::styled()
     .header(AnsiColor::Green.on_default().effects(Effects::BOLD))
@@ -26,9 +43,15 @@ Run a supported coding agent inside a filesystem sandbox so it can only write \
 to a small set of directories.
 
 The sandbox grants write access to the context directory (the current \
-directory unless -C is given) plus its real git directory, and makes the rest \
-of the filesystem read-only via Landlock. Each agent preset (opencode, claude, \
-codex) additionally allows that agent's own config and cache directories.
+directory unless -C is given) and makes the rest of the filesystem read-only \
+via Landlock. Each agent preset (opencode, claude, codex) additionally allows \
+that agent's own config and cache directories.
+
+When the context directory is a git worktree, its parent git directory lives \
+outside the worktree and is not writable by default. Pass --allow-parent-git \
+to grant write access to it, or --no-allow-parent-git to deny it. With neither \
+flag, the allow_parent_git config default applies; if that is unset too, \
+agent-locker prompts when it detects a worktree.
 
 Only the built-in agents are supported; arbitrary commands cannot be run.";
 
@@ -59,6 +82,14 @@ struct RawCli {
     #[arg(short = 'C', long = "context-dir", value_name = "DIR")]
     context_dir: Option<PathBuf>,
 
+    /// Grant write access to a worktree's parent git directory (no prompt)
+    #[arg(long = "allow-parent-git", overrides_with = "no_allow_parent_git")]
+    allow_parent_git: bool,
+
+    /// Deny write access to a worktree's parent git directory (no prompt)
+    #[arg(long = "no-allow-parent-git", overrides_with = "allow_parent_git")]
+    no_allow_parent_git: bool,
+
     /// Agent to run (claude, codex, opencode), followed by its arguments
     #[arg(
         value_name = "AGENT",
@@ -73,6 +104,7 @@ struct RawCli {
 pub struct Cli {
     pub context_dir: Option<PathBuf>,
     pub mode: Mode,
+    pub git_access: GitAccess,
     pub command_and_args: Vec<OsString>,
 }
 
@@ -106,11 +138,22 @@ impl Cli {
             }
         };
 
+        // `overrides_with` makes the flags last-one-wins, so at most one is
+        // set here; absence of both means prompt on detection.
+        let git_access = if raw.allow_parent_git {
+            GitAccess::Allow
+        } else if raw.no_allow_parent_git {
+            GitAccess::Deny
+        } else {
+            GitAccess::Ask
+        };
+
         // The leading keyword selects the agent and is not part of its
         // command line; the remainder is passed through.
         Ok(Cli {
             context_dir: raw.context_dir,
             mode,
+            git_access,
             command_and_args: raw.command_and_args[1..].to_vec(),
         })
     }

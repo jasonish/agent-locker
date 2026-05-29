@@ -15,9 +15,15 @@ use crate::cli::Mode;
 /// is how a user opts in to flags like `--dangerously-skip-permissions` by
 /// default, rather than agent-locker forcing them.
 ///
+/// The top-level `allow_parent_git` key sets the default for a git worktree's
+/// parent git directory, so the user is not prompted; the `--allow-parent-git`
+/// / `--no-allow-parent-git` flags override it.
+///
 /// Example `config.toml`:
 ///
 /// ```toml
+/// allow_parent_git = true
+///
 /// [claude]
 /// args = ["--dangerously-skip-permissions"]
 ///
@@ -27,6 +33,10 @@ use crate::cli::Mode;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Default for granting write access to a worktree's parent git directory.
+    /// `None` (key absent) means prompt when a worktree is detected.
+    #[serde(default)]
+    allow_parent_git: Option<bool>,
     #[serde(default)]
     opencode: PresetConfig,
     #[serde(default)]
@@ -61,6 +71,12 @@ impl Config {
         };
         toml::from_str(&contents)
             .map_err(|err| format!("failed to parse config {}: {err}", path.display()).into())
+    }
+
+    /// Configured default for granting write access to a worktree's parent git
+    /// directory, or `None` to prompt.
+    pub fn allow_parent_git(&self) -> Option<bool> {
+        self.allow_parent_git
     }
 
     /// Extra arguments configured for the given agent.
