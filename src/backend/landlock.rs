@@ -7,9 +7,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::Result;
 use crate::cli::Mode;
 use crate::policy::Policy;
-use crate::Result;
 
 const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
@@ -30,6 +30,14 @@ const ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
 const ACCESS_FS_REFER: u64 = 1 << 13;
 const ACCESS_FS_TRUNCATE: u64 = 1 << 14;
 const ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
+
+/// Access rights that can apply to a rule targeting a regular file. Directory
+/// rights (MAKE_*, REMOVE_*, READ_DIR, REFER) are invalid on a file fd.
+const FILE_ACCESS: u64 = ACCESS_FS_EXECUTE
+    | ACCESS_FS_WRITE_FILE
+    | ACCESS_FS_READ_FILE
+    | ACCESS_FS_TRUNCATE
+    | ACCESS_FS_IOCTL_DEV;
 
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!("agent-locker Landlock backend currently supports x86_64 only");
@@ -53,16 +61,15 @@ struct LandlockPathBeneathAttr {
 }
 
 pub fn exec(policy: &Policy) -> Result<()> {
-    if !policy.replacements.is_empty() {
-        return Err("the current Landlock backend does not support command replacement yet".into());
-    }
-
     ensure_mode_paths(policy)?;
 
     let abi = landlock_abi_version()?;
     let handled_access_fs = handled_access_mask(abi);
     let ro_access = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
     let rw_access = rw_access_mask(abi);
+    // Landlock rejects directory-only access bits on a rule whose target is a
+    // regular file, so file rules use only the file-applicable rights.
+    let rw_file_access = rw_access & FILE_ACCESS;
 
     let attr = LandlockRulesetAttrV1 { handled_access_fs };
     let ruleset_fd = unsafe {
@@ -81,13 +88,12 @@ pub fn exec(policy: &Policy) -> Result<()> {
         add_path_rule(ruleset_fd, Path::new("/"), ro_access)?;
 
         for path in writable_rule_paths(policy)? {
-            add_path_rule(ruleset_fd, &path, rw_access)?;
-        }
-
-        for path in runtime_rule_paths() {
-            if path.exists() {
-                add_path_rule(ruleset_fd, &path, rw_access)?;
-            }
+            let access = if path.is_dir() {
+                rw_access
+            } else {
+                rw_file_access
+            };
+            add_path_rule(ruleset_fd, &path, access)?;
         }
 
         let prctl_rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
@@ -126,14 +132,11 @@ fn writable_rule_paths(policy: &Policy) -> Result<Vec<PathBuf>> {
 }
 
 fn rule_path_for_write(path: &Path) -> Result<PathBuf> {
+    // An existing path (directory or file) gets a rule applied directly to it.
+    // Landlock supports file-level rules, so a writable file does not need its
+    // whole parent directory opened up.
     if path.exists() {
-        let metadata = fs::metadata(path)?;
-        if metadata.is_dir() {
-            return Ok(path.to_path_buf());
-        }
-        if let Some(parent) = path.parent() {
-            return Ok(parent.to_path_buf());
-        }
+        return Ok(path.to_path_buf());
     }
 
     if let Some(parent) = path.parent() {
@@ -149,19 +152,21 @@ fn rule_path_for_write(path: &Path) -> Result<PathBuf> {
     .into())
 }
 
-fn runtime_rule_paths() -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from("/tmp"), PathBuf::from("/dev")];
-    if let Ok(uid) = current_uid() {
-        paths.push(PathBuf::from(format!("/run/user/{uid}")));
-    }
-    paths
-}
-
 fn ensure_mode_paths(policy: &Policy) -> Result<()> {
     let home = env::var_os("HOME").map(PathBuf::from);
 
     match policy.mode {
-        Mode::Basic | Mode::Claude => {}
+        Mode::Claude => {
+            let home = home.ok_or("HOME is not set")?;
+            fs::create_dir_all(home.join(".claude"))?;
+            // Claude stores config/state in ~/.claude.json. Seed it if missing
+            // so a file-level Landlock rule can be applied without opening up
+            // the whole home directory.
+            let config = home.join(".claude.json");
+            if !config.exists() {
+                fs::write(&config, "{}\n")?;
+            }
+        }
         Mode::Opencode => {
             let home = home.ok_or("HOME is not set")?;
             for path in [
@@ -275,11 +280,6 @@ fn add_path_rule(ruleset_fd: i32, path: &Path, allowed_access: u64) -> Result<()
     }
 
     Ok(())
-}
-
-fn current_uid() -> Result<u32> {
-    let uid = unsafe { libc::geteuid() };
-    Ok(uid)
 }
 
 fn last_os_error(prefix: &str) -> Box<dyn std::error::Error> {

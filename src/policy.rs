@@ -2,10 +2,12 @@ use std::env;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::cli::{Cli, Mode};
-use crate::git;
-use crate::replace::ReplacementPlan;
+use clap::builder::styling::{AnsiColor, Reset, Style};
+
 use crate::Result;
+use crate::cli::{Cli, Mode};
+use crate::config::Config;
+use crate::git;
 
 #[derive(Debug, Clone)]
 pub struct CommandSpec {
@@ -15,13 +17,9 @@ pub struct CommandSpec {
 
 #[derive(Debug, Clone)]
 pub struct Policy {
-    pub cwd: PathBuf,
     pub context_dir: PathBuf,
     pub write_dirs: Vec<PathBuf>,
     pub command: CommandSpec,
-    pub replacements: Vec<ReplacementPlan>,
-    pub print_plan: bool,
-    pub dry_run: bool,
     pub mode: Mode,
 }
 
@@ -38,10 +36,6 @@ impl Policy {
             write_dirs.push(real_git_dir);
         }
 
-        for path in cli.extra_write_dirs {
-            write_dirs.push(normalize_path(&cwd, &path));
-        }
-
         match cli.mode {
             Mode::Opencode => {
                 for path in [
@@ -52,103 +46,136 @@ impl Policy {
                     write_dirs.push(expand_path(path, &cwd));
                 }
             }
-            Mode::Claude => write_dirs.push(expand_path("~", &cwd)),
+            Mode::Claude => {
+                write_dirs.push(expand_path("~/.claude", &cwd));
+                write_dirs.push(expand_path("~/.claude.json", &cwd));
+            }
             Mode::Codex => write_dirs.push(expand_path("~/.codex", &cwd)),
-            Mode::Basic => {}
         }
 
-        let command = build_command(cli.mode, &cli.command_and_args)?;
-        let replacements = cli
-            .replacements
-            .iter()
-            .map(|name| ReplacementPlan::parse(name))
-            .collect::<Result<Vec<_>>>()?;
+        // Temp space is needed by every command.
+        write_dirs.push(PathBuf::from("/tmp"));
+
+        // Coding agents need to write only to the null device and the
+        // controlling terminal; nothing else under /dev, and not the XDG
+        // runtime directory. This was verified for claude via strace and is
+        // applied to every preset and to generic commands to keep the
+        // writable device surface minimal. Reads elsewhere (e.g.
+        // /dev/urandom) still work because the whole filesystem is readable.
+        write_dirs.push(PathBuf::from("/dev/null"));
+        write_dirs.push(PathBuf::from("/dev/tty"));
+
+        let config = Config::load()?;
+        let command = build_command(cli.mode, &cli.command_and_args, config.preset_args(cli.mode));
 
         dedup_paths(&mut write_dirs);
 
         Ok(Self {
-            cwd,
             context_dir,
             write_dirs,
             command,
-            replacements,
-            print_plan: cli.print_plan,
-            dry_run: cli.dry_run,
             mode: cli.mode,
         })
     }
 
-    pub fn render_plan(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "backend: landlock (current Rust implementation)");
-        let _ = writeln!(out, "mode: {:?}", self.mode);
-        let _ = writeln!(out, "cwd: {}", self.cwd.display());
-        let _ = writeln!(out, "context dir: {}", self.context_dir.display());
-        let _ = writeln!(out, "write dirs:");
-        for path in &self.write_dirs {
-            let _ = writeln!(out, "  - {}", path.display());
-        }
+    /// Human-readable summary of the sandbox printed on every startup.
+    pub fn render_banner(&self, color: bool) -> String {
+        let (label, label_off) = paint(AnsiColor::Cyan.on_default().bold(), color);
+        let home = env::var_os("HOME").map(PathBuf::from);
 
-        if self.replacements.is_empty() {
-            let _ = writeln!(out, "replacements: none");
-        } else {
-            let _ = writeln!(out, "replacements:");
-            for replacement in &self.replacements {
-                let builtin_name = match replacement.builtin {
-                    crate::replace::BuiltinReplacement::Rm => "safe-rm",
-                };
-                let _ = writeln!(
-                    out,
-                    "  - {} -> self (multicall builtin: {builtin_name}; planned, not active on Landlock backend)",
-                    replacement.executable_name
-                );
-                for target in &replacement.mount_targets {
-                    let _ = writeln!(out, "      bind over {}", target.display());
-                }
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "{label}Context root:{label_off} {}",
+            display_path(&self.context_dir, home.as_deref())
+        );
+        let _ = writeln!(out, "{label}Writable:{label_off}");
+        for group in group_by_parent(&self.write_dirs) {
+            let rendered: Vec<String> = group
+                .iter()
+                .map(|path| display_path(path, home.as_deref()))
+                .collect();
+            if rendered.len() == 1 {
+                let _ = writeln!(out, "  - {}", rendered[0]);
+            } else {
+                let _ = writeln!(out, "  - [{}]", rendered.join(", "));
             }
         }
 
-        let _ = writeln!(out, "exec:");
-        let _ = writeln!(out, "  program: {:?}", self.command.program);
-        let _ = writeln!(out, "  args: {:?}", self.command.args);
+        let mut command = self.command.program.to_string_lossy().into_owned();
+        for arg in &self.command.args {
+            command.push(' ');
+            command.push_str(&arg.to_string_lossy());
+        }
+        let _ = writeln!(out, "{label}Starting:{label_off} {command}");
+
         out
     }
 }
 
-fn build_command(mode: Mode, input: &[std::ffi::OsString]) -> Result<CommandSpec> {
-    Ok(match mode {
-        Mode::Basic => {
-            let Some(program) = input.first() else {
-                return Err("missing command".into());
-            };
-            CommandSpec {
-                program: program.clone(),
-                args: input[1..].to_vec(),
+/// Renders a path for display, replacing a leading `$HOME` with `~`.
+fn display_path(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home {
+        if let Ok(rest) = path.strip_prefix(home) {
+            if rest.as_os_str().is_empty() {
+                return "~".to_string();
             }
+            return format!("~/{}", rest.display());
         }
-        Mode::Opencode => CommandSpec {
-            program: std::ffi::OsString::from("opencode"),
-            args: input.to_vec(),
-        },
-        Mode::Claude => {
-            let mut args = vec![std::ffi::OsString::from("--dangerously-skip-permissions")];
-            args.extend_from_slice(input);
-            CommandSpec {
-                program: std::ffi::OsString::from("claude"),
-                args,
+    }
+    path.display().to_string()
+}
+
+/// Groups consecutive paths that share the same parent directory, so related
+/// entries (e.g. `/dev/null` and `/dev/tty`) render together. The filesystem
+/// root is never used as a grouping parent, keeping top-level paths like
+/// `/tmp` and `/dev` on their own lines.
+fn group_by_parent(paths: &[PathBuf]) -> Vec<Vec<PathBuf>> {
+    let mut groups: Vec<Vec<PathBuf>> = Vec::new();
+    for path in paths {
+        let parent = path.parent();
+        let groupable = parent.is_some_and(|p| !p.as_os_str().is_empty() && p != Path::new("/"));
+        let merged = match groups.last_mut() {
+            Some(last) if groupable && last.first().and_then(|p| p.parent()) == parent => {
+                last.push(path.clone());
+                true
             }
+            _ => false,
+        };
+        if !merged {
+            groups.push(vec![path.clone()]);
         }
-        Mode::Codex => {
-            let mut args = vec![std::ffi::OsString::from(
-                "--dangerously-bypass-approvals-and-sandbox",
-            )];
-            args.extend_from_slice(input);
-            CommandSpec {
-                program: std::ffi::OsString::from("codex"),
-                args,
-            }
-        }
-    })
+    }
+    groups
+}
+
+/// Returns the SGR start/reset pair for `style`, or empty strings when color
+/// is disabled.
+fn paint(style: Style, color: bool) -> (String, String) {
+    if color {
+        (style.render().to_string(), Reset.render().to_string())
+    } else {
+        (String::new(), String::new())
+    }
+}
+
+/// Builds the command to run. The agent's program is fixed by the mode; its
+/// arguments are the configured extra arguments (from the config file)
+/// followed by anything passed on the command line. Agents run in their
+/// default mode unless the config opts in to flags like
+/// `--dangerously-skip-permissions`.
+fn build_command(mode: Mode, input: &[std::ffi::OsString], extra: &[String]) -> CommandSpec {
+    let program = match mode {
+        Mode::Opencode => "opencode",
+        Mode::Claude => "claude",
+        Mode::Codex => "codex",
+    };
+    let mut args: Vec<std::ffi::OsString> = extra.iter().map(std::ffi::OsString::from).collect();
+    args.extend_from_slice(input);
+    CommandSpec {
+        program: std::ffi::OsString::from(program),
+        args,
+    }
 }
 
 fn dedup_paths(paths: &mut Vec<PathBuf>) {
@@ -167,7 +194,7 @@ fn expand_path(path: &str, cwd: &Path) -> PathBuf {
 
 fn expand_os_path(path: &Path, cwd: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
-    let path = if raw == "~" || raw.starts_with("~/") {
+    if raw == "~" || raw.starts_with("~/") {
         if let Some(home) = env::var_os("HOME") {
             let suffix = raw.strip_prefix('~').unwrap_or("");
             PathBuf::from(home).join(suffix.trim_start_matches('/'))
@@ -178,7 +205,5 @@ fn expand_os_path(path: &Path, cwd: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         cwd.join(path)
-    };
-
-    path
+    }
 }
