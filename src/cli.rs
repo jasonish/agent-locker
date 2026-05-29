@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser};
 use clap::builder::styling::{AnsiColor, Effects, Styles};
+use clap::{CommandFactory, Parser};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -46,6 +46,10 @@ The sandbox grants write access to the context directory (the current \
 directory unless -C is given) and makes the rest of the filesystem read-only \
 via Landlock. Each agent preset (opencode, claude, codex) additionally allows \
 that agent's own config and cache directories.
+
+The context_roots config key lists directories that become the context \
+whenever the agent is launched anywhere beneath them, widening write access \
+from just the current directory to the whole root. An explicit -C overrides it.
 
 When the context directory is a git worktree, its parent git directory lives \
 outside the worktree and is not writable by default. Pass --allow-parent-git \

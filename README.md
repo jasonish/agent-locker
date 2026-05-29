@@ -81,6 +81,31 @@ The command-line flags always override the config default.
 Ordinary (non-worktree) repositories are unaffected: their `.git` lives inside
 the context directory and is writable as part of it.
 
+## Context roots
+
+Sometimes you want a wider writable area than the current directory — for
+example, a development tree where you move between sibling checkouts and expect
+the agent to write across all of them. The `context_roots` config key lists
+such directories:
+
+```toml
+context_roots = ["~/oisf/dev"]
+```
+
+When you launch an agent **without** `-C` and the current directory is at or
+below a configured root, that root becomes the context (the main writable
+project directory) instead of the current directory. So running anywhere under
+`~/oisf/dev` — say `~/oisf/dev/suricata/src` — scopes the sandbox to all of
+`~/oisf/dev`.
+
+- The deepest (most specific) matching root wins, so you can list both
+  `~/oisf` and `~/oisf/dev` and the latter applies when you are beneath it.
+- An explicit `-C`/`--context-dir` always overrides context roots.
+- Matching is by path component, so `~/oisf/dev` does not match a sibling like
+  `~/oisf/development`.
+- Because the root becomes the context, git worktree detection (and the
+  `allow_parent_git` prompt) applies to the root, not the current directory.
+
 ## Configuration
 
 Optional config file at `$XDG_CONFIG_HOME/agent-locker/config.toml`, falling
@@ -90,10 +115,15 @@ The top-level `allow_parent_git` key sets the default for a git worktree's
 parent git directory (see [Git worktrees](#git-worktrees)), so you are never
 prompted; `--allow-parent-git` / `--no-allow-parent-git` override it.
 
+The top-level `context_roots` key lists directories that become the context
+whenever the agent is launched at or beneath them (see
+[Context roots](#context-roots)).
+
 Each preset section may supply `args`, which are prepended to the preset's
 command line, before any arguments you pass on the command line. A missing
-config file is fine; a malformed one — including unknown sections or keys — is
-an error.
+config file is fine. Unknown keys are ignored so a config written for a
+different agent-locker version still loads; only a config that is not valid
+TOML is an error.
 
 ### Exhaustive example
 
@@ -102,6 +132,10 @@ an error.
 # Omit to be prompted on detection; the --allow-parent-git / --no-allow-parent-git
 # flags override this.
 allow_parent_git = false
+
+# Directories that become the context (the main writable project directory)
+# whenever the agent is launched at or beneath them. See "Context roots" below.
+context_roots = ["~/projects/evebox"]
 
 # Arguments are prepended to the preset's command line, before any arguments
 # passed on the command line. Each section is optional; omit a section to run

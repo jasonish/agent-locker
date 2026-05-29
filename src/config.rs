@@ -19,10 +19,16 @@ use crate::cli::Mode;
 /// parent git directory, so the user is not prompted; the `--allow-parent-git`
 /// / `--no-allow-parent-git` flags override it.
 ///
+/// The top-level `context_roots` key lists directories that should become the
+/// context (the main writable project directory) whenever the agent is launched
+/// anywhere beneath them, widening write access from just the current directory
+/// to the whole root. An explicit `-C`/`--context-dir` always overrides this.
+///
 /// Example `config.toml`:
 ///
 /// ```toml
 /// allow_parent_git = true
+/// context_roots = ["~/oisf/dev"]
 ///
 /// [claude]
 /// args = ["--dangerously-skip-permissions"]
@@ -30,13 +36,19 @@ use crate::cli::Mode;
 /// [codex]
 /// args = ["--dangerously-bypass-approvals-and-sandbox"]
 /// ```
+///
+/// Unknown keys are ignored rather than rejected, so a config written for a
+/// newer (or older) agent-locker still loads.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Config {
     /// Default for granting write access to a worktree's parent git directory.
     /// `None` (key absent) means prompt when a worktree is detected.
     #[serde(default)]
     allow_parent_git: Option<bool>,
+    /// Directories that become the context when the current directory is at or
+    /// below them. The deepest matching root wins.
+    #[serde(default)]
+    context_roots: Vec<String>,
     #[serde(default)]
     opencode: PresetConfig,
     #[serde(default)]
@@ -46,7 +58,6 @@ pub struct Config {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PresetConfig {
     /// Extra arguments prepended to the preset's command line.
     #[serde(default)]
@@ -77,6 +88,12 @@ impl Config {
     /// directory, or `None` to prompt.
     pub fn allow_parent_git(&self) -> Option<bool> {
         self.allow_parent_git
+    }
+
+    /// Directories that become the context when the current directory is at or
+    /// below one of them, as written in the config (before `~` expansion).
+    pub fn context_roots(&self) -> &[String] {
+        &self.context_roots
     }
 
     /// Extra arguments configured for the given agent.

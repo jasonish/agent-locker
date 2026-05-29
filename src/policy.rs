@@ -26,12 +26,12 @@ pub struct Policy {
 impl Policy {
     pub fn from_cli(cli: Cli) -> Result<Self> {
         let cwd = env::current_dir()?;
+        let config = Config::load()?;
         let context_dir = match cli.context_dir {
             Some(path) => normalize_path(&cwd, &path),
-            None => cwd.clone(),
+            None => resolve_context_root(&cwd, &config).unwrap_or_else(|| cwd.clone()),
         };
 
-        let config = Config::load()?;
         let git_access = resolve_git_access(cli.git_access, &config);
 
         let mut write_dirs = vec![context_dir.clone()];
@@ -70,7 +70,11 @@ impl Policy {
         write_dirs.push(PathBuf::from("/dev/null"));
         write_dirs.push(PathBuf::from("/dev/tty"));
 
-        let command = build_command(cli.mode, &cli.command_and_args, config.preset_args(cli.mode));
+        let command = build_command(
+            cli.mode,
+            &cli.command_and_args,
+            config.preset_args(cli.mode),
+        );
 
         dedup_paths(&mut write_dirs);
 
@@ -182,6 +186,32 @@ fn build_command(mode: Mode, input: &[std::ffi::OsString], extra: &[String]) -> 
     }
 }
 
+/// Picks the context directory from the configured context roots when no
+/// explicit `-C` was given. A root matches when the current directory is the
+/// root itself or lives beneath it; the deepest (most specific) matching root
+/// wins. Returns `None` when nothing matches, leaving the caller to fall back
+/// to the current directory.
+fn resolve_context_root(cwd: &Path, config: &Config) -> Option<PathBuf> {
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let roots: Vec<PathBuf> = config
+        .context_roots()
+        .iter()
+        .map(|root| normalize_path(&cwd, Path::new(root)))
+        .collect();
+    deepest_containing_root(&cwd, &roots)
+}
+
+/// From `roots`, returns the one that contains `cwd` (or equals it) and has the
+/// most path components, i.e. the most specific match. All paths are compared
+/// lexically, so callers should canonicalize first.
+fn deepest_containing_root(cwd: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    roots
+        .iter()
+        .filter(|root| cwd.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .cloned()
+}
+
 /// Resolves the effective git-access policy. An explicit command-line choice
 /// (`--allow-parent-git` / `--no-allow-parent-git`) always wins; otherwise the
 /// `allow_parent_git` config default applies; with neither, we prompt.
@@ -260,5 +290,68 @@ fn expand_os_path(path: &Path, cwd: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         cwd.join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(roots: &[&str]) -> Vec<PathBuf> {
+        roots.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn no_roots_means_no_match() {
+        assert_eq!(
+            deepest_containing_root(Path::new("/home/u/oisf/dev/x"), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn matches_when_cwd_is_below_root() {
+        let roots = paths(&["/home/u/oisf/dev"]);
+        assert_eq!(
+            deepest_containing_root(Path::new("/home/u/oisf/dev/suricata/src"), &roots),
+            Some(PathBuf::from("/home/u/oisf/dev")),
+        );
+    }
+
+    #[test]
+    fn matches_when_cwd_equals_root() {
+        let roots = paths(&["/home/u/oisf/dev"]);
+        assert_eq!(
+            deepest_containing_root(Path::new("/home/u/oisf/dev"), &roots),
+            Some(PathBuf::from("/home/u/oisf/dev")),
+        );
+    }
+
+    #[test]
+    fn deepest_root_wins() {
+        let roots = paths(&["/home/u/oisf", "/home/u/oisf/dev"]);
+        assert_eq!(
+            deepest_containing_root(Path::new("/home/u/oisf/dev/suricata"), &roots),
+            Some(PathBuf::from("/home/u/oisf/dev")),
+        );
+    }
+
+    #[test]
+    fn no_match_outside_any_root() {
+        let roots = paths(&["/home/u/oisf/dev"]);
+        assert_eq!(
+            deepest_containing_root(Path::new("/home/u/other"), &roots),
+            None
+        );
+    }
+
+    #[test]
+    fn sibling_prefix_does_not_match() {
+        // `/home/u/oisf/dev` must not match `/home/u/oisf/development`.
+        let roots = paths(&["/home/u/oisf/dev"]);
+        assert_eq!(
+            deepest_containing_root(Path::new("/home/u/oisf/development"), &roots),
+            None,
+        );
     }
 }
