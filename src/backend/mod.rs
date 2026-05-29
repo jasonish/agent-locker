@@ -1,4 +1,5 @@
 mod landlock;
+mod seccomp;
 
 use crate::Result;
 use crate::policy::Policy;

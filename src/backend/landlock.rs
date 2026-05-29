@@ -101,6 +101,11 @@ pub fn exec(policy: &Policy) -> Result<()> {
             return Err(last_os_error("prctl(PR_SET_NO_NEW_PRIVS) failed"));
         }
 
+        // Block TIOCSTI terminal-input injection before locking in the ruleset.
+        // Landlock cannot express this (see the seccomp module), so a small
+        // seccomp filter handles it; it requires the NO_NEW_PRIVS just set.
+        super::seccomp::install_tiocsti_block()?;
+
         let restrict_rc =
             unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0) as i32 };
         if restrict_rc != 0 {

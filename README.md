@@ -5,10 +5,48 @@ whole filesystem is made **read-only** via
 [Landlock](https://docs.kernel.org/userspace-api/landlock.html); only a small,
 explicit set of paths is writable.
 
-Only the built-in agents (`claude`, `codex`, `opencode`) are supported;
-arbitrary commands cannot be run.
+agent-locker itself only ever launches one of the built-in agents (`claude`,
+`codex`, `opencode`) — you cannot ask it to run an arbitrary top-level command.
+This does **not** stop a launched agent from spawning other processes; see
+[Threat model](#threat-model) for what the sandbox does and does not protect.
 
 Requires Linux 5.13+ with Landlock enabled, and currently x86_64 only.
+
+## Threat model
+
+agent-locker constrains **filesystem writes** and nothing else. It is an
+*integrity* boundary — it stops unwanted modifications — not a *confidentiality*
+or *network* boundary. Understand the difference before relying on it,
+especially if you opt into flags like `--dangerously-skip-permissions` (see
+[Configuration](#configuration)), which lean on this sandbox as the safety net.
+
+**What it protects:** files and directories outside the writable set cannot be
+modified, created, deleted, or have their metadata changed. An agent — or
+anything it runs — cannot overwrite your home directory, system files, other
+projects, or (by default) a git worktree's shared parent git directory.
+
+**What it does *not* protect:**
+
+- **Reading.** The entire filesystem stays readable. Secrets such as `~/.ssh`,
+  `~/.aws/credentials`, API tokens, and other projects' source are all readable
+  by the agent.
+- **Network.** The Landlock backend restricts only the filesystem; outbound
+  network access is unrestricted. Anything readable can be exfiltrated.
+- **Process execution.** The whole filesystem remains executable. A launched
+  agent can spawn arbitrary subprocesses and run any binary on the system. "Only
+  the built-in agents are supported" refers solely to what *agent-locker*
+  launches, not to what the agent does afterward.
+
+`/dev/tty` is writable because interactive agents need it. agent-locker
+installs a small seccomp filter that blocks the `TIOCSTI` ioctl, so the agent
+cannot inject keystrokes into the controlling terminal to run commands in the
+launching shell after it exits — independent of kernel version (the Linux 6.2
+`TIOCSTI` hardening covers only newer kernels). Other terminal ioctls are
+unaffected.
+
+If you need confidentiality, network isolation, or execution confinement, run
+the agent in a VM or container with no network and no access to your secrets;
+agent-locker alone does not provide them.
 
 ## Usage
 
