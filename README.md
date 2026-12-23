@@ -5,8 +5,8 @@ whole filesystem is made **read-only** via
 [Landlock](https://docs.kernel.org/userspace-api/landlock.html); only a small,
 explicit set of paths is writable.
 
-agent-locker itself only ever launches one of the built-in agents (`claude`,
-`codex`, `opencode`) — you cannot ask it to run an arbitrary top-level command.
+agent-locker only launches the built-in agents (`claude`, `codex`, `opencode`,
+`pi`). It rejects arbitrary top-level commands.
 This does **not** stop a launched agent from spawning other processes; see
 [Threat model](#threat-model) for what the sandbox does and does not protect.
 
@@ -37,6 +37,12 @@ projects, or (by default) a git worktree's shared parent git directory.
   agent can spawn arbitrary subprocesses and run any binary on the system. "Only
   the built-in agents are supported" refers solely to what *agent-locker*
   launches, not to what the agent does afterward.
+- **Later unsandboxed runs.** A sandboxed agent can modify executables,
+  extensions, or hooks in its [writable directories](#agent-specific-writable-paths).
+  For example, `~/.pi/agent` can contain Pi's launcher and global extensions,
+  and `~/.opencode` can contain the OpenCode executable. These changes persist
+  after the sandbox exits. Running the agent later without agent-locker can
+  execute the modified code with your normal user permissions.
 
 Interactive agents need a writable terminal. At startup, agent-locker checks
 that `/proc/sys/dev/tty/legacy_tiocsti` reads `0`, so the kernel blocks
@@ -65,13 +71,14 @@ agent-locker [OPTIONS] <agent> [args...]
 - `--allow-parent-git` / `--no-allow-parent-git` — grant or deny write access
   to a git worktree's parent git directory without prompting (see
   [Git worktrees](#git-worktrees)).
-- `<agent>` must be one of `claude`, `codex`, or `opencode`. Any following
+- `<agent>` must be one of `claude`, `codex`, `opencode`, or `pi`. Any following
   arguments are passed through to the agent.
 
 ```sh
 agent-locker claude               # claude in the current directory
 agent-locker -C ./project claude  # claude scoped to ./project
 agent-locker codex --some-flag    # pass extra arguments through to codex
+agent-locker pi                   # start Pi in the current directory
 ```
 
 ## What's writable
@@ -96,6 +103,12 @@ Each agent additionally allows its own config/cache directories:
 | `claude`   | `claude`   | `~/.claude` (see below)                                       |
 | `codex`    | `codex`    | `~/.codex`                                                     |
 | `opencode` | `opencode` | `~/.opencode`, `~/.local/share/opencode`, `~/.cache/opencode` |
+| `pi`       | `pi`       | `~/.pi/agent`                                                  |
+
+Pi stores its [configuration](https://docs.earendil.com/pi/latest/configuration)
+and sessions under `~/.pi/agent` by default. If you override the agent or session
+directory, choose a location inside an already writable path. Pi's flags and
+environment variables do not expand the sandbox's writable paths.
 
 claude normally stores its main config in `~/.claude.json`, but it writes that
 file atomically — to a temp file in the same directory, then `rename()`d over
@@ -212,5 +225,9 @@ args = ["--dangerously-bypass-approvals-and-sandbox"]
 
 [opencode]
 # opencode takes no special arguments by default; add your own here.
+args = []
+
+[pi]
+# For example, use ["--no-session"] to disable session saving.
 args = []
 ```

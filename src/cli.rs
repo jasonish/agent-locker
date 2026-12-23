@@ -9,6 +9,7 @@ pub enum Mode {
     Opencode,
     Claude,
     Codex,
+    Pi,
 }
 
 /// Whether to grant write access to a git worktree's parent git directory.
@@ -44,8 +45,8 @@ to a small set of directories.
 
 The sandbox grants write access to the context directory (the current \
 directory unless -C is given) and makes the rest of the filesystem read-only \
-via Landlock. Each agent preset (opencode, claude, codex) additionally allows \
-that agent's own config and cache directories.
+via Landlock. Each agent preset (opencode, claude, codex, pi) additionally \
+allows that agent's own config and cache directories.
 
 The context_roots config key lists directories that become the context \
 whenever the agent is launched anywhere beneath them, widening write access \
@@ -64,9 +65,10 @@ Examples:
   agent-locker claude                   Run claude in the current directory
   agent-locker -C ./project claude      Run claude scoped to ./project
   agent-locker codex --some-flag        Pass extra arguments through to codex
+  agent-locker pi                       Start Pi in the current directory
 
 Notes:
-  - Supported agents: claude, codex, opencode.
+  - Supported agents: claude, codex, opencode, pi.
   - The current backend uses Landlock to allow writes only in the context
     directory and a few extra paths; everything else is read-only.";
 
@@ -98,7 +100,7 @@ struct RawCli {
     #[arg(long = "no-allow-parent-git", overrides_with = "allow_parent_git")]
     no_allow_parent_git: bool,
 
-    /// Agent to run (claude, codex, opencode), followed by its arguments
+    /// Agent to run (claude, codex, opencode, pi), followed by its arguments
     #[arg(
         value_name = "AGENT",
         trailing_var_arg = true,
@@ -139,10 +141,11 @@ impl Cli {
             Some("opencode") => Mode::Opencode,
             Some("claude") => Mode::Claude,
             Some("codex") => Mode::Codex,
+            Some("pi") => Mode::Pi,
             other => {
                 let name = other.unwrap_or("<invalid>");
                 return Err(format!(
-                    "unsupported agent '{name}' (supported agents: claude, codex, opencode)"
+                    "unsupported agent '{name}' (supported agents: claude, codex, opencode, pi)"
                 ));
             }
         };
@@ -172,6 +175,14 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_forwards_flags_and_prompt() {
+        let raw = RawCli::parse_from(["agent-locker", "pi", "-p", "Explain this project"]);
+        let cli = Cli::from_raw(raw).unwrap();
+        assert_eq!(cli.mode, Mode::Pi);
+        assert_eq!(cli.command_and_args, ["-p", "Explain this project"]);
+    }
 
     #[test]
     fn skip_tiocsti_check_must_precede_the_agent() {

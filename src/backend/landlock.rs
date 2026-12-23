@@ -3,6 +3,7 @@ use std::ffi::CString;
 use std::fs;
 use std::mem::size_of;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -197,6 +198,14 @@ fn ensure_mode_paths(policy: &Policy) -> Result<()> {
         Mode::Codex => {
             let home = home.ok_or("HOME is not set")?;
             fs::create_dir_all(home.join(".codex"))?;
+        }
+        Mode::Pi => {
+            let home = home.ok_or("HOME is not set")?;
+            // Pi keeps credentials and session history here.
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(home.join(".pi/agent"))?;
         }
     }
 

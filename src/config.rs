@@ -55,6 +55,8 @@ pub struct Config {
     claude: PresetConfig,
     #[serde(default)]
     codex: PresetConfig,
+    #[serde(default)]
+    pi: PresetConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -102,6 +104,7 @@ impl Config {
             Mode::Opencode => &self.opencode.args,
             Mode::Claude => &self.claude.args,
             Mode::Codex => &self.codex.args,
+            Mode::Pi => &self.pi.args,
         }
     }
 }

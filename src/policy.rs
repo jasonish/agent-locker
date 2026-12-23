@@ -69,6 +69,7 @@ impl Policy {
             // responsible for granting their own config directory via config.
             Mode::Claude => {}
             Mode::Codex => write_dirs.push(expand_path("~/.codex", &cwd)),
+            Mode::Pi => write_dirs.push(expand_path("~/.pi/agent", &cwd)),
         }
 
         // Temp space is needed by every command.
@@ -200,6 +201,7 @@ fn build_command(mode: Mode, input: &[std::ffi::OsString], extra: &[String]) -> 
         Mode::Opencode => "opencode",
         Mode::Claude => "claude",
         Mode::Codex => "codex",
+        Mode::Pi => "pi",
     };
     let mut args: Vec<std::ffi::OsString> = extra.iter().map(std::ffi::OsString::from).collect();
     args.extend_from_slice(input);
@@ -333,6 +335,15 @@ mod tests {
 
     fn paths(roots: &[&str]) -> Vec<PathBuf> {
         roots.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn pi_prepends_configured_args() {
+        let config: Config = toml::from_str("[pi]\nargs = ['--no-session']").unwrap();
+        let input = ["-p".into(), "Explain this project".into()];
+        let command = build_command(Mode::Pi, &input, config.preset_args(Mode::Pi));
+        assert_eq!(command.program, "pi");
+        assert_eq!(command.args, ["--no-session", "-p", "Explain this project"]);
     }
 
     #[test]
