@@ -86,6 +86,10 @@ struct RawCli {
     #[arg(short = 'C', long = "context-dir", value_name = "DIR")]
     context_dir: Option<PathBuf>,
 
+    /// Skip the kernel TIOCSTI check (risks terminal input injection)
+    #[arg(long)]
+    skip_tiocsti_check: bool,
+
     /// Grant write access to a worktree's parent git directory (no prompt)
     #[arg(long = "allow-parent-git", overrides_with = "no_allow_parent_git")]
     allow_parent_git: bool,
@@ -109,6 +113,7 @@ pub struct Cli {
     pub context_dir: Option<PathBuf>,
     pub mode: Mode,
     pub git_access: GitAccess,
+    pub skip_tiocsti_check: bool,
     pub command_and_args: Vec<OsString>,
 }
 
@@ -158,7 +163,26 @@ impl Cli {
             context_dir: raw.context_dir,
             mode,
             git_access,
+            skip_tiocsti_check: raw.skip_tiocsti_check,
             command_and_args: raw.command_and_args[1..].to_vec(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_tiocsti_check_must_precede_the_agent() {
+        let flag = "--skip-tiocsti-check";
+        let parse = |args| Cli::from_raw(RawCli::parse_from(args)).unwrap();
+        let cli = parse(["agent-locker", flag, "codex"]);
+        assert!(cli.skip_tiocsti_check);
+        assert!(cli.command_and_args.is_empty());
+
+        let cli = parse(["agent-locker", "codex", flag]);
+        assert!(!cli.skip_tiocsti_check);
+        assert_eq!(cli.command_and_args, [flag]);
     }
 }

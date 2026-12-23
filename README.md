@@ -10,7 +10,8 @@ agent-locker itself only ever launches one of the built-in agents (`claude`,
 This does **not** stop a launched agent from spawning other processes; see
 [Threat model](#threat-model) for what the sandbox does and does not protect.
 
-Requires Linux 5.13+ with Landlock enabled, and currently x86_64 only.
+Requires x86_64 Linux with Landlock ABI v3 or newer enabled. The default
+terminal safety check requires Linux 6.2+ with `dev.tty.legacy_tiocsti = 0`.
 
 ## Threat model
 
@@ -37,12 +38,14 @@ projects, or (by default) a git worktree's shared parent git directory.
   the built-in agents are supported" refers solely to what *agent-locker*
   launches, not to what the agent does afterward.
 
-`/dev/tty` is writable because interactive agents need it. agent-locker
-installs a small seccomp filter that blocks the `TIOCSTI` ioctl, so the agent
-cannot inject keystrokes into the controlling terminal to run commands in the
-launching shell after it exits — independent of kernel version (the Linux 6.2
-`TIOCSTI` hardening covers only newer kernels). Other terminal ioctls are
-unaffected.
+Interactive agents need a writable terminal. At startup, agent-locker checks
+that `/proc/sys/dev/tty/legacy_tiocsti` reads `0`, so the kernel blocks
+unprivileged use of the `TIOCSTI` ioctl. Otherwise, an agent could inject
+keystrokes into the terminal for the launching shell to run outside the sandbox.
+
+If the setting is enabled, unreadable, missing, or invalid, agent-locker
+refuses to start. This is a one-time check, not a per-process filter: it
+relies on the setting staying disabled and the agent lacking `CAP_SYS_ADMIN`.
 
 If you need confidentiality, network isolation, or execution confinement, run
 the agent in a VM or container with no network and no access to your secrets;
@@ -51,11 +54,14 @@ agent-locker alone does not provide them.
 ## Usage
 
 ```
-agent-locker [-C DIR] <agent> [args...]
+agent-locker [OPTIONS] <agent> [args...]
 ```
 
 - `-C, --context-dir DIR` — the main writable project directory (defaults to
   the current directory).
+- `--skip-tiocsti-check` — skip the terminal safety check for this invocation
+  only. This accepts the risk of terminal input injection. Landlock is still
+  required and enforced.
 - `--allow-parent-git` / `--no-allow-parent-git` — grant or deny write access
   to a git worktree's parent git directory without prompting (see
   [Git worktrees](#git-worktrees)).

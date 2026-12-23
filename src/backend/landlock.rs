@@ -61,17 +61,18 @@ struct LandlockPathBeneathAttr {
 }
 
 pub fn exec(policy: &Policy) -> Result<()> {
+    let abi = landlock_abi_version()?;
     ensure_mode_paths(policy)?;
 
-    let abi = landlock_abi_version()?;
-    let handled_access_fs = handled_access_mask(abi);
+    let rw_access = handled_access_mask(abi);
     let ro_access = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
-    let rw_access = rw_access_mask(abi);
     // Landlock rejects directory-only access bits on a rule whose target is a
     // regular file, so file rules use only the file-applicable rights.
     let rw_file_access = rw_access & FILE_ACCESS;
 
-    let attr = LandlockRulesetAttrV1 { handled_access_fs };
+    let attr = LandlockRulesetAttrV1 {
+        handled_access_fs: rw_access,
+    };
     let ruleset_fd = unsafe {
         libc::syscall(
             SYS_LANDLOCK_CREATE_RULESET,
@@ -100,11 +101,6 @@ pub fn exec(policy: &Policy) -> Result<()> {
         if prctl_rc != 0 {
             return Err(last_os_error("prctl(PR_SET_NO_NEW_PRIVS) failed"));
         }
-
-        // Block TIOCSTI terminal-input injection before locking in the ruleset.
-        // Landlock cannot express this (see the seccomp module), so a small
-        // seccomp filter handles it; it requires the NO_NEW_PRIVS just set.
-        super::seccomp::install_tiocsti_block()?;
 
         let restrict_rc =
             unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0) as i32 };
@@ -220,26 +216,14 @@ fn handled_access_mask(abi: i32) -> u64 {
         | ACCESS_FS_MAKE_SOCK
         | ACCESS_FS_MAKE_FIFO
         | ACCESS_FS_MAKE_BLOCK
-        | ACCESS_FS_MAKE_SYM;
+        | ACCESS_FS_MAKE_SYM
+        | ACCESS_FS_REFER
+        | ACCESS_FS_TRUNCATE;
 
-    if abi >= 2 {
-        access |= ACCESS_FS_REFER;
-    }
-    if abi >= 3 {
-        access |= ACCESS_FS_TRUNCATE;
-    }
     if abi >= 5 {
         access |= ACCESS_FS_IOCTL_DEV;
     }
 
-    access
-}
-
-fn rw_access_mask(abi: i32) -> u64 {
-    let mut access = handled_access_mask(abi);
-    if abi < 2 {
-        access &= !ACCESS_FS_REFER;
-    }
     access
 }
 
@@ -254,9 +238,10 @@ fn landlock_abi_version() -> Result<i32> {
     };
 
     if version < 0 {
-        return Err(last_os_error(
-            "Landlock is not available (kernel 5.13+ with Landlock enabled required)",
-        ));
+        return Err(last_os_error("Landlock is not available"));
+    }
+    if version < 3 {
+        return Err("Landlock ABI v3 or newer is required to restrict file truncation".into());
     }
 
     Ok(version)
