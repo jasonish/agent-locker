@@ -6,7 +6,6 @@ rust-version = "1.85"
 authors = ["Jason Ish <jason@codemonkey.net>"]
 description = "A sandbox for running coding agents with restricted filesystem access."
 repository = "https://github.com/jasonish/agent-locker"
-homepage = "https://github.com/jasonish/agent-locker"
 readme = "README.md"
 license = "MIT"
 keywords = ["sandbox", "landlock", "agent", "security", "isolation"]
