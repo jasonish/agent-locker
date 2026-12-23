@@ -16,7 +16,7 @@ clap = { version = "4", features = ["derive"] }
 inquire = "0.9"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1.2"
 
 [package.metadata.docs.rs]
 targets = []
