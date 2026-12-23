@@ -12,23 +12,6 @@ pub enum Mode {
     Pi,
 }
 
-/// Whether to grant write access to a git worktree's parent git directory.
-///
-/// A worktree's `.git` is a file pointing at the parent repository's shared
-/// `.git`, which lives outside the context directory. Writing there (to commit,
-/// create branches, etc.) requires an explicit grant because that directory is
-/// shared with every other worktree and the main checkout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitAccess {
-    /// `--allow-parent-git`: grant access without prompting.
-    Allow,
-    /// `--no-allow-parent-git`: deny access without prompting.
-    Deny,
-    /// Neither flag given: defer to the `allow_parent_git` config default,
-    /// and prompt when a worktree is detected if that is unset too.
-    Ask,
-}
-
 /// Color theme for help, usage, and error output.
 const STYLES: Styles = Styles::styled()
     .header(AnsiColor::Green.on_default().effects(Effects::BOLD))
@@ -53,10 +36,10 @@ whenever the agent is launched anywhere beneath them, widening write access \
 from just the current directory to the whole root. An explicit -C overrides it.
 
 When the context directory is a git worktree, its parent git directory lives \
-outside the worktree and is not writable by default. Pass --allow-parent-git \
-to grant write access to it, or --no-allow-parent-git to deny it. With neither \
-flag, the allow_parent_git config default applies; if that is unset too, \
-agent-locker prompts when it detects a worktree.
+outside the worktree and is read-only by default. Pass -g \
+(--allow-parent-git) to grant write access to it, or set allow_parent_git in \
+the config to change the default; --no-allow-parent-git overrides the config. \
+The startup summary shows which applies.
 
 Use --dry-run to preview the sandbox or --shell to inspect it with Bash. \
 Both options take a built-in agent name to select its preset.";
@@ -65,6 +48,7 @@ const AFTER_HELP: &str = "\
 Examples:
   agent-locker claude                   Run claude in the current directory
   agent-locker -C ./project claude      Run claude scoped to ./project
+  agent-locker -g claude                Allow writes to a worktree's parent .git
   agent-locker codex --some-flag        Pass extra arguments through to codex
   agent-locker pi                       Start Pi in the current directory
   agent-locker --dry-run pi             Show Pi's writable paths and exit
@@ -103,11 +87,15 @@ struct RawCli {
     #[arg(long)]
     skip_tiocsti_check: bool,
 
-    /// Grant write access to a worktree's parent git directory (no prompt)
-    #[arg(long = "allow-parent-git", overrides_with = "no_allow_parent_git")]
+    /// Grant write access to a worktree's parent git directory
+    #[arg(
+        short = 'g',
+        long = "allow-parent-git",
+        overrides_with = "no_allow_parent_git"
+    )]
     allow_parent_git: bool,
 
-    /// Deny write access to a worktree's parent git directory (no prompt)
+    /// Deny write access to a worktree's parent git directory (the default)
     #[arg(long = "no-allow-parent-git", overrides_with = "allow_parent_git")]
     no_allow_parent_git: bool,
 
@@ -127,7 +115,9 @@ pub struct Cli {
     pub mode: Mode,
     pub dry_run: bool,
     pub shell: bool,
-    pub git_access: GitAccess,
+    /// Whether to grant write access to a git worktree's parent git directory.
+    /// `None` (neither flag given) defers to the `allow_parent_git` config key.
+    pub allow_parent_git: Option<bool>,
     pub skip_tiocsti_check: bool,
     pub command_and_args: Vec<OsString>,
 }
@@ -168,13 +158,13 @@ impl Cli {
         }
 
         // `overrides_with` makes the flags last-one-wins, so at most one is
-        // set here; absence of both means prompt on detection.
-        let git_access = if raw.allow_parent_git {
-            GitAccess::Allow
+        // set here.
+        let allow_parent_git = if raw.allow_parent_git {
+            Some(true)
         } else if raw.no_allow_parent_git {
-            GitAccess::Deny
+            Some(false)
         } else {
-            GitAccess::Ask
+            None
         };
 
         // The leading keyword selects the agent and is not part of its
@@ -184,7 +174,7 @@ impl Cli {
             mode,
             dry_run: raw.dry_run,
             shell: raw.shell,
-            git_access,
+            allow_parent_git,
             skip_tiocsti_check: raw.skip_tiocsti_check,
             command_and_args: raw.command_and_args[1..].to_vec(),
         })
@@ -219,6 +209,23 @@ mod tests {
 
         let raw = RawCli::parse_from(["agent-locker", "--shell", "pi", "-p", "hello"]);
         assert!(Cli::from_raw(raw).is_err());
+    }
+
+    #[test]
+    fn parent_git_flags_are_last_one_wins() {
+        let parse = |args: &[&str]| {
+            let args = ["agent-locker"].iter().chain(args);
+            Cli::from_raw(RawCli::parse_from(args))
+                .unwrap()
+                .allow_parent_git
+        };
+        assert_eq!(parse(&["pi"]), None);
+        assert_eq!(parse(&["-g", "pi"]), Some(true));
+        assert_eq!(parse(&["--allow-parent-git", "pi"]), Some(true));
+        assert_eq!(parse(&["-g", "--no-allow-parent-git", "pi"]), Some(false));
+        assert_eq!(parse(&["--no-allow-parent-git", "-g", "pi"]), Some(true));
+        // After the agent name, -g belongs to the agent.
+        assert_eq!(parse(&["pi", "-g"]), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use clap::builder::styling::{AnsiColor, Reset, Style};
 
 use crate::Result;
-use crate::cli::{Cli, GitAccess, Mode};
+use crate::cli::{Cli, Mode};
 use crate::config::Config;
 use crate::git;
 
@@ -22,6 +22,9 @@ pub struct CommandSpec {
 pub struct Policy {
     pub context_dir: PathBuf,
     pub write_dirs: Vec<PathBuf>,
+    /// Git directory outside the context that its `.git` file points at, if
+    /// any. Only writable if it is also covered by `write_dirs`.
+    pub parent_git_dir: Option<PathBuf>,
     pub command: CommandSpec,
     pub mode: Mode,
 }
@@ -85,9 +88,17 @@ impl Policy {
         }
 
         let mut write_dirs = vec![rule_path_for_write(&context_dir, &preset_dirs)?];
-        if let Some(real_git_dir) = git::detect_real_git_dir(&context_dir) {
-            if grant_git_dir(resolve_git_access(cli.git_access, &config), &real_git_dir) {
-                write_dirs.push(real_git_dir);
+        // The parent git directory is shared with the main checkout and every
+        // other worktree, so it needs an explicit opt-in. The command line wins
+        // over the config; the banner reports the outcome.
+        let parent_git_dir = git::detect_real_git_dir(&context_dir);
+        if let Some(git_dir) = &parent_git_dir {
+            if cli
+                .allow_parent_git
+                .or(config.allow_parent_git())
+                .unwrap_or(false)
+            {
+                write_dirs.push(git_dir.clone());
             }
         }
         write_dirs.extend(preset_dirs);
@@ -101,6 +112,7 @@ impl Policy {
         Ok(Self {
             context_dir,
             write_dirs,
+            parent_git_dir,
             command,
             mode: cli.mode,
         })
@@ -130,6 +142,21 @@ impl Policy {
             }
         }
 
+        if let Some(git_dir) = &self.parent_git_dir {
+            // Check the actual rules rather than the option: the directory can
+            // also be writable by way of another entry, such as /tmp.
+            let access = if self.is_writable(git_dir) {
+                "writable"
+            } else {
+                "read-only; use -g to allow writes"
+            };
+            let _ = writeln!(
+                out,
+                "{label}Parent git:{label_off} {} ({access})",
+                display_path(git_dir, home.as_deref())
+            );
+        }
+
         let mut command = self.command.program.to_string_lossy().into_owned();
         for arg in &self.command.args {
             command.push(' ');
@@ -138,6 +165,13 @@ impl Policy {
         let _ = writeln!(out, "{label}{command_label}:{label_off} {command}");
 
         out
+    }
+
+    /// Whether `path` (canonicalized) is at or below a writable path.
+    fn is_writable(&self, path: &Path) -> bool {
+        self.write_dirs
+            .iter()
+            .any(|dir| path.starts_with(dir.canonicalize().as_deref().unwrap_or(dir)))
     }
 }
 
@@ -252,57 +286,6 @@ fn deepest_containing_root(cwd: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
         .filter(|root| cwd.starts_with(root))
         .max_by_key(|root| root.components().count())
         .cloned()
-}
-
-/// Resolves the effective git-access policy. An explicit command-line choice
-/// (`--allow-parent-git` / `--no-allow-parent-git`) always wins; otherwise the
-/// `allow_parent_git` config default applies; with neither, we prompt.
-fn resolve_git_access(cli: GitAccess, config: &Config) -> GitAccess {
-    match cli {
-        GitAccess::Ask => match config.allow_parent_git() {
-            Some(true) => GitAccess::Allow,
-            Some(false) => GitAccess::Deny,
-            None => GitAccess::Ask,
-        },
-        explicit => explicit,
-    }
-}
-
-/// Decides whether to grant write access to a detected worktree's parent git
-/// directory. `Allow`/`Deny` are honored directly; `Ask` prompts on the
-/// terminal, defaulting to deny when there is nothing to prompt (no TTY, EOF,
-/// or an empty/negative answer).
-fn grant_git_dir(access: GitAccess, git_dir: &Path) -> bool {
-    match access {
-        GitAccess::Allow => true,
-        GitAccess::Deny => false,
-        GitAccess::Ask => prompt_git_dir(git_dir),
-    }
-}
-
-fn prompt_git_dir(git_dir: &Path) -> bool {
-    use std::io::{IsTerminal, stderr, stdin};
-
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let shown = display_path(git_dir, home.as_deref());
-
-    // Fall back to a read-only default when there is no terminal to drive the
-    // interactive prompt (e.g. run from a script or with stdin redirected).
-    if !stdin().is_terminal() || !stderr().is_terminal() {
-        eprintln!(
-            "agent-locker: git worktree detected; leaving its parent git \
-             directory ({shown}) read-only (no terminal to prompt). Pass \
-             --allow-parent-git to grant write access."
-        );
-        return false;
-    }
-
-    // On cancel (Esc/Ctrl-C) or any prompt error, default to deny.
-    inquire::Confirm::new("git worktree detected — grant write access to its parent git directory?")
-        .with_default(false)
-        .with_help_message(&shown)
-        .prompt()
-        .unwrap_or(false)
 }
 
 fn dedup_paths(paths: &mut Vec<PathBuf>) {

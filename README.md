@@ -70,15 +70,17 @@ agent-locker [OPTIONS] <agent> [args...]
 - `--skip-tiocsti-check` — skip the terminal safety check for this invocation
   only. This accepts the risk of terminal input injection. Landlock is still
   required and enforced.
-- `--allow-parent-git` / `--no-allow-parent-git` — grant or deny write access
-  to a git worktree's parent git directory without prompting (see
-  [Git worktrees](#git-worktrees)).
+- `-g, --allow-parent-git` — grant write access to a git worktree's parent git
+  directory, which is read-only by default (see
+  [Git worktrees](#git-worktrees)). `--no-allow-parent-git` denies it,
+  overriding the config.
 - `<agent>` must be one of `claude`, `codex`, `opencode`, or `pi`. Put agent-locker
   options **before** the agent name. Arguments after it belong to the agent.
 
 ```sh
 agent-locker claude               # claude in the current directory
 agent-locker -C ./project claude  # claude scoped to ./project
+agent-locker -g claude            # allow writes to a worktree's parent .git
 agent-locker codex --some-flag    # pass extra arguments through to codex
 agent-locker pi                   # start Pi in the current directory
 ```
@@ -90,8 +92,8 @@ agent-locker --dry-run pi         # preview Pi's sandbox without starting Pi
 agent-locker --shell pi           # explore the same sandbox in Bash
 ```
 
-Both commands use the usual context roots and git worktree settings, including
-the prompt for parent git access. Choose one inspection option per invocation.
+Both commands use the usual context roots and git worktree settings. Choose one
+inspection option per invocation.
 
 `--dry-run` includes configured and command-line agent arguments in the preview.
 It skips the terminal safety check, directory creation, config seeding, and
@@ -162,17 +164,22 @@ there — to commit, create branches, stash, etc. — needs an explicit grant,
 because that directory is shared with the main checkout and every other
 worktree.
 
-agent-locker does **not** grant it by default. When it detects that the context
-directory is a worktree, it:
+agent-locker leaves it **read-only** by default and never prompts. The startup
+summary shows the directory and whether it is writable:
 
-- grants write access if `--allow-parent-git` was passed,
-- leaves it read-only if `--no-allow-parent-git` was passed,
-- otherwise applies the `allow_parent_git` config default (see
-  [Configuration](#configuration)) if set,
-- otherwise **prompts** you (and leaves it read-only if there is no terminal to
-  prompt, e.g. when run non-interactively).
+```
+Parent git: ~/suricata/main/.git (read-only; use -g to allow writes)
+```
 
-The command-line flags always override the config default.
+To allow writes, pass `-g` (`--allow-parent-git`) before the agent name:
+
+```sh
+agent-locker -g claude
+```
+
+To allow them every time, set `allow_parent_git = true` in the
+[config file](#configuration). `--no-allow-parent-git` overrides that for one
+run.
 
 Ordinary (non-worktree) repositories are unaffected: their `.git` lives inside
 the context directory and is writable as part of it.
@@ -200,7 +207,7 @@ project directory) instead of the current directory. So running anywhere under
 - Matching is by path component, so `~/oisf/dev` does not match a sibling like
   `~/oisf/development`.
 - Because the root becomes the context, git worktree detection (and the
-  `allow_parent_git` prompt) applies to the root, not the current directory.
+  `-g` / `allow_parent_git` grant) applies to the root, not the current directory.
 
 ## Configuration
 
@@ -208,8 +215,8 @@ Optional config file at `$XDG_CONFIG_HOME/agent-locker/config.toml`, falling
 back to `~/.config/agent-locker/config.toml` when `XDG_CONFIG_HOME` is unset.
 
 The top-level `allow_parent_git` key sets the default for a git worktree's
-parent git directory (see [Git worktrees](#git-worktrees)), so you are never
-prompted; `--allow-parent-git` / `--no-allow-parent-git` override it.
+parent git directory (see [Git worktrees](#git-worktrees)). It is read-only if
+unset; `-g` / `--no-allow-parent-git` override it.
 
 The top-level `context_roots` key lists directories that become the context
 whenever the agent is launched at or beneath them (see
@@ -225,8 +232,8 @@ TOML is an error.
 
 ```toml
 # Default for granting write access to a git worktree's parent git directory.
-# Omit to be prompted on detection; the --allow-parent-git / --no-allow-parent-git
-# flags override this.
+# Defaults to false; the -g (--allow-parent-git) / --no-allow-parent-git flags
+# override this.
 allow_parent_git = false
 
 # Directories that become the context (the main writable project directory)

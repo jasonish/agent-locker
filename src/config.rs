@@ -16,8 +16,8 @@ use crate::cli::Mode;
 /// default, rather than agent-locker forcing them.
 ///
 /// The top-level `allow_parent_git` key sets the default for a git worktree's
-/// parent git directory, so the user is not prompted; the `--allow-parent-git`
-/// / `--no-allow-parent-git` flags override it.
+/// parent git directory, which is otherwise read-only; the `-g`
+/// (`--allow-parent-git`) and `--no-allow-parent-git` flags override it.
 ///
 /// The top-level `context_roots` key lists directories that should become the
 /// context (the main writable project directory) whenever the agent is launched
@@ -42,7 +42,7 @@ use crate::cli::Mode;
 #[derive(Debug, Default, Deserialize)]
 pub struct Config {
     /// Default for granting write access to a worktree's parent git directory.
-    /// `None` (key absent) means prompt when a worktree is detected.
+    /// `None` (key absent) leaves it read-only.
     #[serde(default)]
     allow_parent_git: Option<bool>,
     /// Directories that become the context when the current directory is at or
@@ -87,7 +87,7 @@ impl Config {
     }
 
     /// Configured default for granting write access to a worktree's parent git
-    /// directory, or `None` to prompt.
+    /// directory, or `None` if unset.
     pub fn allow_parent_git(&self) -> Option<bool> {
         self.allow_parent_git
     }
