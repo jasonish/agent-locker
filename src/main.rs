@@ -20,13 +20,24 @@ fn main() {
 
 fn real_main() -> Result<()> {
     let cli = cli::Cli::parse();
-    if !cli.skip_tiocsti_check {
+    let dry_run = cli.dry_run;
+    if !dry_run && !cli.skip_tiocsti_check {
         check_tiocsti(std::fs::read_to_string("/proc/sys/dev/tty/legacy_tiocsti"))?;
     }
     let policy = Policy::from_cli(cli)?;
 
-    eprint!("{}", policy.render_banner(std::io::stderr().is_terminal()));
+    if dry_run {
+        print!(
+            "{}",
+            policy.render_banner(std::io::stdout().is_terminal(), "Would start")
+        );
+        return Ok(());
+    }
 
+    eprint!(
+        "{}",
+        policy.render_banner(std::io::stderr().is_terminal(), "Starting")
+    );
     backend::exec(&policy)
 }
 

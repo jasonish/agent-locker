@@ -5,9 +5,8 @@ whole filesystem is made **read-only** via
 [Landlock](https://docs.kernel.org/userspace-api/landlock.html); only a small,
 explicit set of paths is writable.
 
-agent-locker only launches the built-in agents (`claude`, `codex`, `opencode`,
-`pi`). It rejects arbitrary top-level commands.
-This does **not** stop a launched agent from spawning other processes; see
+Choose a built-in agent preset (`claude`, `codex`, `opencode`, `pi`) to run that
+agent, preview its writable paths, or open Bash in its sandbox. See
 [Threat model](#threat-model) for what the sandbox does and does not protect.
 
 Requires x86_64 Linux with Landlock ABI v3 or newer enabled. The default
@@ -33,10 +32,9 @@ projects, or (by default) a git worktree's shared parent git directory.
   by the agent.
 - **Network.** The Landlock backend restricts only the filesystem; outbound
   network access is unrestricted. Anything readable can be exfiltrated.
-- **Process execution.** The whole filesystem remains executable. A launched
-  agent can spawn arbitrary subprocesses and run any binary on the system. "Only
-  the built-in agents are supported" refers solely to what *agent-locker*
-  launches, not to what the agent does afterward.
+- **Process execution.** The whole filesystem remains executable. Both the
+  agent and the inspection shell can spawn arbitrary subprocesses and run any
+  binary on the system.
 - **Later unsandboxed runs.** A sandboxed agent can modify executables,
   extensions, or hooks in its [writable directories](#agent-specific-writable-paths).
   For example, `~/.pi/agent` can contain Pi's launcher and global extensions,
@@ -64,15 +62,19 @@ agent-locker [OPTIONS] <agent> [args...]
 ```
 
 - `-C, --context-dir DIR` — the main writable project directory (defaults to
-  the current directory).
+  the current directory). If DIR is missing, its existing parent can become
+  writable. Check the **Writable** list with `--dry-run` before launching.
+- `--dry-run` — print the context root, writable paths, and planned command
+  to standard output, then exit.
+- `--shell` — start Bash in the selected agent's sandbox.
 - `--skip-tiocsti-check` — skip the terminal safety check for this invocation
   only. This accepts the risk of terminal input injection. Landlock is still
   required and enforced.
 - `--allow-parent-git` / `--no-allow-parent-git` — grant or deny write access
   to a git worktree's parent git directory without prompting (see
   [Git worktrees](#git-worktrees)).
-- `<agent>` must be one of `claude`, `codex`, `opencode`, or `pi`. Any following
-  arguments are passed through to the agent.
+- `<agent>` must be one of `claude`, `codex`, `opencode`, or `pi`. Put agent-locker
+  options **before** the agent name. Arguments after it belong to the agent.
 
 ```sh
 agent-locker claude               # claude in the current directory
@@ -81,9 +83,29 @@ agent-locker codex --some-flag    # pass extra arguments through to codex
 agent-locker pi                   # start Pi in the current directory
 ```
 
+### Inspect the sandbox
+
+```sh
+agent-locker --dry-run pi         # preview Pi's sandbox without starting Pi
+agent-locker --shell pi           # explore the same sandbox in Bash
+```
+
+Both commands use the usual context roots and git worktree settings, including
+the prompt for parent git access. Choose one inspection option per invocation.
+
+`--dry-run` includes configured and command-line agent arguments in the preview.
+It skips the terminal safety check, directory creation, config seeding, and
+Landlock setup. The agent does not need to be installed.
+
+`--shell` performs the usual startup checks and directory setup. It runs
+`bash --noprofile --norc` with the preset's environment and write permissions,
+so you can inspect variables such as `CLAUDE_CONFIG_DIR` with `--shell claude`.
+It ignores configured agent arguments and rejects arguments after the agent
+name. Type `exit` to leave the shell.
+
 ## What's writable
 
-Every invocation grants write access to:
+Every launched agent or shell gets write access to
 
 - the **context directory**,
 - `/tmp`,

@@ -58,7 +58,8 @@ to grant write access to it, or --no-allow-parent-git to deny it. With neither \
 flag, the allow_parent_git config default applies; if that is unset too, \
 agent-locker prompts when it detects a worktree.
 
-Only the built-in agents are supported; arbitrary commands cannot be run.";
+Use --dry-run to preview the sandbox or --shell to inspect it with Bash. \
+Both options take a built-in agent name to select its preset.";
 
 const AFTER_HELP: &str = "\
 Examples:
@@ -66,6 +67,8 @@ Examples:
   agent-locker -C ./project claude      Run claude scoped to ./project
   agent-locker codex --some-flag        Pass extra arguments through to codex
   agent-locker pi                       Start Pi in the current directory
+  agent-locker --dry-run pi             Show Pi's writable paths and exit
+  agent-locker --shell pi               Open Bash in Pi's sandbox
 
 Notes:
   - Supported agents: claude, codex, opencode, pi.
@@ -87,6 +90,14 @@ struct RawCli {
     /// Use DIR as the main writable project directory
     #[arg(short = 'C', long = "context-dir", value_name = "DIR")]
     context_dir: Option<PathBuf>,
+
+    /// Print the context root, writable paths and planned command, then exit
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Start Bash in the selected agent's sandbox instead of running the agent
+    #[arg(long, conflicts_with = "dry_run")]
+    shell: bool,
 
     /// Skip the kernel TIOCSTI check (risks terminal input injection)
     #[arg(long)]
@@ -114,6 +125,8 @@ struct RawCli {
 pub struct Cli {
     pub context_dir: Option<PathBuf>,
     pub mode: Mode,
+    pub dry_run: bool,
+    pub shell: bool,
     pub git_access: GitAccess,
     pub skip_tiocsti_check: bool,
     pub command_and_args: Vec<OsString>,
@@ -150,6 +163,10 @@ impl Cli {
             }
         };
 
+        if raw.shell && raw.command_and_args.len() > 1 {
+            return Err("--shell takes an agent name without additional arguments".into());
+        }
+
         // `overrides_with` makes the flags last-one-wins, so at most one is
         // set here; absence of both means prompt on detection.
         let git_access = if raw.allow_parent_git {
@@ -165,6 +182,8 @@ impl Cli {
         Ok(Cli {
             context_dir: raw.context_dir,
             mode,
+            dry_run: raw.dry_run,
+            shell: raw.shell,
             git_access,
             skip_tiocsti_check: raw.skip_tiocsti_check,
             command_and_args: raw.command_and_args[1..].to_vec(),
@@ -182,6 +201,24 @@ mod tests {
         let cli = Cli::from_raw(raw).unwrap();
         assert_eq!(cli.mode, Mode::Pi);
         assert_eq!(cli.command_and_args, ["-p", "Explain this project"]);
+    }
+
+    #[test]
+    fn inspection_flags_after_the_agent_are_forwarded() {
+        let raw = RawCli::parse_from(["agent-locker", "pi", "--dry-run", "--shell"]);
+        let cli = Cli::from_raw(raw).unwrap();
+        assert!(!cli.dry_run && !cli.shell);
+        assert_eq!(cli.command_and_args, ["--dry-run", "--shell"]);
+    }
+
+    #[test]
+    fn shell_rejects_dry_run_and_trailing_arguments() {
+        let err =
+            RawCli::try_parse_from(["agent-locker", "--dry-run", "--shell", "pi"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+
+        let raw = RawCli::parse_from(["agent-locker", "--shell", "pi", "-p", "hello"]);
+        assert!(Cli::from_raw(raw).is_err());
     }
 
     #[test]

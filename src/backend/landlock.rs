@@ -89,13 +89,13 @@ pub fn exec(policy: &Policy) -> Result<()> {
     let result = (|| -> Result<()> {
         add_path_rule(ruleset_fd, Path::new("/"), ro_access)?;
 
-        for path in writable_rule_paths(policy)? {
+        for path in &policy.write_dirs {
             let access = if path.is_dir() {
                 rw_access
             } else {
                 rw_file_access
             };
-            add_path_rule(ruleset_fd, &path, access)?;
+            add_path_rule(ruleset_fd, path, access)?;
         }
 
         let prctl_rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
@@ -121,38 +121,6 @@ pub fn exec(policy: &Policy) -> Result<()> {
     }
 
     result
-}
-
-fn writable_rule_paths(policy: &Policy) -> Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    for path in &policy.write_dirs {
-        let rule_path = rule_path_for_write(path)?;
-        if !out.contains(&rule_path) {
-            out.push(rule_path);
-        }
-    }
-    Ok(out)
-}
-
-fn rule_path_for_write(path: &Path) -> Result<PathBuf> {
-    // An existing path (directory or file) gets a rule applied directly to it.
-    // Landlock supports file-level rules, so a writable file does not need its
-    // whole parent directory opened up.
-    if path.exists() {
-        return Ok(path.to_path_buf());
-    }
-
-    if let Some(parent) = path.parent() {
-        if parent.exists() {
-            return Ok(parent.to_path_buf());
-        }
-    }
-
-    Err(format!(
-        "writable path does not exist and has no existing parent: {}",
-        path.display()
-    )
-    .into())
 }
 
 fn ensure_mode_paths(policy: &Policy) -> Result<()> {

@@ -13,7 +13,7 @@ use crate::git;
 pub struct CommandSpec {
     pub program: std::ffi::OsString,
     pub args: Vec<std::ffi::OsString>,
-    /// Environment variables to set on the launched agent (in addition to the
+    /// Environment variables to set on the launched process (in addition to the
     /// inherited environment). Used to point claude at a relocated config dir.
     pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
@@ -35,15 +35,24 @@ impl Policy {
             None => resolve_context_root(&cwd, &config).unwrap_or_else(|| cwd.clone()),
         };
 
-        let git_access = resolve_git_access(cli.git_access, &config);
-
-        let mut write_dirs = vec![context_dir.clone()];
-        if let Some(real_git_dir) = git::detect_real_git_dir(&context_dir) {
-            if grant_git_dir(git_access, &real_git_dir) {
-                write_dirs.push(real_git_dir);
+        let mut command = if cli.shell {
+            // Keep the preset's environment without loading shell startup
+            // files or interpreting agent arguments as Bash options.
+            CommandSpec {
+                program: "bash".into(),
+                args: vec!["--noprofile".into(), "--norc".into()],
+                env: Vec::new(),
             }
-        }
+        } else {
+            build_command(
+                cli.mode,
+                &cli.command_and_args,
+                config.preset_args(cli.mode),
+            )
+        };
 
+        // The backend creates these directories before applying the rules.
+        let mut preset_dirs = Vec::new();
         match cli.mode {
             Mode::Opencode => {
                 for path in [
@@ -51,7 +60,7 @@ impl Policy {
                     "~/.local/share/opencode",
                     "~/.cache/opencode",
                 ] {
-                    write_dirs.push(expand_path(path, &cwd));
+                    preset_dirs.push(expand_path(path, &cwd));
                 }
             }
             Mode::Claude if claude_relocates_config() => {
@@ -59,47 +68,34 @@ impl Policy {
                 // ~/.claude.json config with an atomic temp-file+rename, which
                 // needs create/remove rights on the file's parent directory.
                 // A file-level rule on ~/.claude.json cannot satisfy that
-                // without opening up all of $HOME, so instead claude is pointed
-                // at ~/.claude via CLAUDE_CONFIG_DIR (set on the command below)
-                // and writes ~/.claude/.claude.json, inside this writable dir.
-                write_dirs.push(expand_path("~/.claude", &cwd));
+                // without opening up all of $HOME. Set CLAUDE_CONFIG_DIR so
+                // claude writes ~/.claude/.claude.json inside the writable dir.
+                let dir = expand_path("~/.claude", &cwd);
+                command
+                    .env
+                    .push(("CLAUDE_CONFIG_DIR".into(), dir.clone().into_os_string()));
+                preset_dirs.push(dir);
             }
             // If the user already set CLAUDE_CONFIG_DIR, agent-locker stays out
             // of the way: no relocation, no grant, no seeding. They are
             // responsible for granting their own config directory via config.
             Mode::Claude => {}
-            Mode::Codex => write_dirs.push(expand_path("~/.codex", &cwd)),
-            Mode::Pi => write_dirs.push(expand_path("~/.pi/agent", &cwd)),
+            Mode::Codex => preset_dirs.push(expand_path("~/.codex", &cwd)),
+            Mode::Pi => preset_dirs.push(expand_path("~/.pi/agent", &cwd)),
         }
 
-        // Temp space is needed by every command.
-        write_dirs.push(PathBuf::from("/tmp"));
-
-        // Coding agents need to write only to the null device and the
-        // controlling terminal; nothing else under /dev, and not the XDG
-        // runtime directory. This was verified for claude via strace and is
-        // applied to every preset and to generic commands to keep the
-        // writable device surface minimal. Reads elsewhere (e.g.
-        // /dev/urandom) still work because the whole filesystem is readable.
-        write_dirs.push(PathBuf::from("/dev/null"));
-        write_dirs.push(PathBuf::from("/dev/tty"));
-
-        let mut command = build_command(
-            cli.mode,
-            &cli.command_and_args,
-            config.preset_args(cli.mode),
-        );
-
-        if cli.mode == Mode::Claude && claude_relocates_config() {
-            // Relocate ~/.claude.json into the writable ~/.claude directory so
-            // claude's atomic config writes land in granted space (see the
-            // Claude arm above).
-            command.env.push((
-                std::ffi::OsString::from("CLAUDE_CONFIG_DIR"),
-                expand_path("~/.claude", &cwd).into_os_string(),
-            ));
+        let mut write_dirs = vec![rule_path_for_write(&context_dir, &preset_dirs)?];
+        if let Some(real_git_dir) = git::detect_real_git_dir(&context_dir) {
+            if grant_git_dir(resolve_git_access(cli.git_access, &config), &real_git_dir) {
+                write_dirs.push(real_git_dir);
+            }
         }
+        write_dirs.extend(preset_dirs);
 
+        // Every preset needs temp space, the null device and the controlling terminal.
+        for path in ["/tmp", "/dev/null", "/dev/tty"] {
+            write_dirs.push(rule_path_for_write(Path::new(path), &[])?);
+        }
         dedup_paths(&mut write_dirs);
 
         Ok(Self {
@@ -111,7 +107,7 @@ impl Policy {
     }
 
     /// Human-readable summary of the sandbox printed on every startup.
-    pub fn render_banner(&self, color: bool) -> String {
+    pub fn render_banner(&self, color: bool, command_label: &str) -> String {
         let (label, label_off) = paint(AnsiColor::Cyan.on_default().bold(), color);
         let home = env::var_os("HOME").map(PathBuf::from);
 
@@ -139,10 +135,30 @@ impl Policy {
             command.push(' ');
             command.push_str(&arg.to_string_lossy());
         }
-        let _ = writeln!(out, "{label}Starting:{label_off} {command}");
+        let _ = writeln!(out, "{label}{command_label}:{label_off} {command}");
 
         out
     }
+}
+
+/// Resolve the existing-parent fallback once so the banner and Landlock use
+/// identical paths. Account for directories that will be created on launch
+/// without creating them during a dry run.
+fn rule_path_for_write(path: &Path, preset_dirs: &[PathBuf]) -> Result<PathBuf> {
+    let available = |p: &Path| p.exists() || preset_dirs.iter().any(|dir| dir.starts_with(p));
+    // A symlink's target may appear during preset setup. Keep the link as
+    // the rule target so we don't grant its parent in the meantime.
+    if available(path) || path.is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    if let Some(parent) = path.parent().filter(|p| available(p)) {
+        return Ok(parent.to_path_buf());
+    }
+    Err(format!(
+        "writable path does not exist and has no existing parent: {}",
+        path.display()
+    )
+    .into())
 }
 
 /// Renders a path for display, replacing a leading `$HOME` with `~`.
